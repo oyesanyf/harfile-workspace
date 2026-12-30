@@ -948,21 +948,23 @@ html, body {
 .chatgpt-top-header {
   height: var(--header-height);
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: space-between;
-  padding: 0 20px;
+  gap: 12px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-canvas);
   flex-shrink: 0;
   z-index: 10;
+  container: studio-header / inline-size;
 }
 
 .top-nav-left {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 auto;
+  gap: 8px;
+  min-inline-size: 0;
+  flex: 1 1 0;
   overflow: hidden;
 }
 
@@ -1039,19 +1041,39 @@ html, body {
 .top-nav-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* Multi-LLM Specialist Panel Badge */
 .panel-models-badge {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 5px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
-  padding: 4px 10px;
+  padding: 4px 9px;
   border-radius: var(--radius-full);
   font-size: 11px;
+}
+
+@container studio-header (inline-size < 1360px) {
+  .panel-models-badge .panel-text,
+  .panel-models-badge .panel-chip.lyricist,
+  .panel-models-badge .panel-chip.arranger,
+  .panel-models-badge .panel-chip.engineer {
+    display: none;
+  }
+}
+
+@container studio-header (inline-size < 1080px) {
+  .panel-models-badge {
+    display: none;
+  }
 }
 .panel-icon {
   font-size: 12px;

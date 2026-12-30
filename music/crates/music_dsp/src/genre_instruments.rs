@@ -201,12 +201,18 @@ pub fn render_genre_instrument_stems(
     let frames = bass.frame_count();
     let beat_secs = 60.0 / clamped_bpm as f32;
     let bar_secs = beat_secs * 4.0;
-    // Sub/bass octave rooted comfortably in 48-110 Hz range
-    let bass_root = if root_hz > 105.0 { root_hz * 0.5 } else { root_hz };
+    // Sub/bass octave rooted cleanly in 44-88 Hz sub-bass pocket so every key has deep foundation
+    let mut bass_root = root_hz.max(44.0);
+    while bass_root > 88.0 {
+        bass_root *= 0.5;
+    }
+    while bass_root < 44.0 {
+        bass_root *= 2.0;
+    }
     let chord_root = bass_root * 4.0; // Mid-register C4..B4 range
 
     let mut bass_phase = 0.0f32;
-    let mut bass_sub_phase = 0.0f32;
+    let mut bass_harm_phase = 0.0f32;
     let mut key_phases = [0.0f32; 4];
     let mut detune_phases = [0.0f32; 4];
     let mut gtr_phases = [0.0f32; 4];
@@ -214,11 +220,11 @@ pub fn render_genre_instrument_stems(
 
     let mut bass_lp = SrBiquad::lowpass(
         match family {
-            GenreSynthFamily::HipHopTrap | GenreSynthFamily::AfrobeatsAmapiano => 220.0,
-            GenreSynthFamily::RockBluesMetal => 520.0,
-            _ => 320.0,
+            GenreSynthFamily::HipHopTrap | GenreSynthFamily::AfrobeatsAmapiano => 240.0,
+            GenreSynthFamily::RockBluesMetal => 560.0,
+            _ => 360.0,
         },
-        0.85,
+        0.82,
         srf,
     );
     let mut keys_lp = SrBiquad::lowpass(
@@ -276,14 +282,14 @@ pub fn render_genre_instrument_stems(
             bass_hz *= 1.0 + (bar_pos - 0.75) * 0.45;
         }
         bass_phase = (bass_phase + 2.0 * PI * bass_hz / srf) % (2.0 * PI);
-        bass_sub_phase = (bass_sub_phase + 2.0 * PI * (bass_hz * 2.0) / srf) % (2.0 * PI);
+        bass_harm_phase = (bass_harm_phase + 2.0 * PI * (bass_hz * 2.0) / srf) % (2.0 * PI);
 
         let bass_env = match family {
             GenreSynthFamily::PopSynthElectronic => {
-                // Pumping 4-on-the-floor sidechain duck on downbeat
-                let duck = (beat_pos * 5.0).clamp(0.18, 1.0);
-                let pulse = (-eighth_pos * 2.4).exp();
-                (0.55 + 0.45 * pulse) * duck
+                // Pumping 4-on-the-floor sidechain duck on downbeat with deep continuous sub body
+                let duck = (beat_pos * 5.5).clamp(0.24, 1.0);
+                let pulse = (-eighth_pos * 2.1).exp();
+                (0.64 + 0.36 * pulse) * duck
             }
             GenreSynthFamily::HipHopTrap => {
                 // Sustained 808 boom on beat 1 & beat 2.5
@@ -292,31 +298,32 @@ pub fn render_genre_instrument_stems(
                 } else {
                     (-((bar_pos - 0.5) * 4.5)).exp()
                 };
-                hit_env.clamp(0.05, 1.0)
+                hit_env.clamp(0.08, 1.0)
             }
             GenreSynthFamily::AfrobeatsAmapiano => {
                 // Percussive log-drum / tresillo envelope
                 let hit = matches!(sixteenth_idx, 0 | 3 | 6 | 10 | 12);
-                if hit { (-sixteenth_pos * 4.2).exp() } else { 0.08 }
+                if hit { (-sixteenth_pos * 4.2).exp() } else { 0.12 }
             }
             GenreSynthFamily::RockBluesMetal => {
                 // Driving picked 8th notes
-                0.35 + 0.65 * (-eighth_pos * 3.2).exp()
+                0.42 + 0.58 * (-eighth_pos * 3.0).exp()
             }
-            _ => (-beat_pos * 2.6).exp().max(0.18),
+            _ => (-beat_pos * 2.4).exp().max(0.22),
         };
 
         let bass_raw = match family {
             GenreSynthFamily::RockBluesMetal => {
-                (bass_phase.sin() * 0.65 + bass_sub_phase.sin() * 0.35 + (bass_phase * 3.0).sin() * 0.18).tanh()
+                (bass_phase.sin() * 0.72 + bass_harm_phase.sin() * 0.38 + (bass_phase * 3.0).sin() * 0.16).tanh()
             }
             GenreSynthFamily::PopSynthElectronic => {
-                let saw = (bass_phase / PI) - 1.0;
-                bass_phase.sin() * 0.68 + saw * 0.32
+                // Deep pure sub fundamental (44-88 Hz) + warm octave-up synth punch
+                let saw = (bass_harm_phase / PI) - 1.0;
+                (bass_phase.sin() * 0.82 + bass_harm_phase.sin() * 0.28 + saw * 0.24).tanh()
             }
-            _ => bass_phase.sin() * 0.80 + bass_sub_phase.sin() * 0.24,
+            _ => (bass_phase.sin() * 0.88 + bass_harm_phase.sin() * 0.26).tanh(),
         };
-        let b_filt = bass_lp.process(0, bass_raw * bass_env * 0.62);
+        let b_filt = bass_lp.process(0, bass_raw * bass_env * 0.78);
         bass.samples[f * 2] = b_filt;
         bass.samples[f * 2 + 1] = b_filt;
 

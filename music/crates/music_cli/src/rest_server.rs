@@ -171,6 +171,9 @@ pub struct CreateSongResponse {
     pub liked: bool,
     pub album_id: Option<String>,
     pub album_title: Option<String>,
+    pub judge_score: f32,
+    pub telemetry: StemTelemetry,
+    pub has_live_recording: bool,
     pub state: MusicProductionState,
     pub audio_urls: HashMap<String, String>,
 }
@@ -212,6 +215,8 @@ pub struct IterateSongResponse {
     pub stem_deltas: HashMap<String, String>,
     pub suggested_next_iterations: Vec<String>,
     pub judge_score: f32,
+    pub telemetry: StemTelemetry,
+    pub has_live_recording: bool,
     pub state: MusicProductionState,
     pub audio_urls: HashMap<String, String>,
 }
@@ -267,6 +272,10 @@ pub struct VersionSummary {
     pub prompt: Option<String>,
     pub stems: Vec<String>,
     pub has_master: bool,
+    pub has_live_recording: bool,
+    pub telemetry: StemTelemetry,
+    pub stem_mix: Option<music_core::schema::StemMixConfig>,
+    pub decision_traces: Vec<TypedDecisionTrace>,
 }
 
 #[derive(Debug, Serialize)]
@@ -582,6 +591,9 @@ pub async fn handle_create_song(
                 liked: user_meta.liked,
                 album_id: user_meta.album_id,
                 album_title: user_meta.album_title,
+                judge_score: final_state.judge_score,
+                telemetry: final_state.telemetry.clone(),
+                has_live_recording: final_state.has_stem(STEM_LIVE_RECORDING),
                 state: final_state,
                 audio_urls,
             }).into_response()
@@ -888,6 +900,8 @@ pub async fn handle_iterate_song(
                 stem_deltas,
                 suggested_next_iterations: iteration_result.suggested_next_iterations,
                 judge_score: final_state.judge_score,
+                telemetry: final_state.telemetry.clone(),
+                has_live_recording: final_state.has_stem(STEM_LIVE_RECORDING),
                 state: final_state,
                 audio_urls,
             }).into_response()
@@ -1266,6 +1280,7 @@ pub async fn handle_list_songs(State(state): State<AppState>) -> Response {
                         ];
                     }
                     let has_master = st.has_stem(STEM_FINAL_MASTER);
+                    let has_live_recording = st.has_stem(STEM_LIVE_RECORDING);
                     versions.push(VersionSummary {
                         version: v,
                         title: song_title.clone(),
@@ -1279,6 +1294,10 @@ pub async fn handle_list_songs(State(state): State<AppState>) -> Response {
                         prompt: if st.style_prompt.is_empty() { None } else { Some(st.style_prompt.clone()) },
                         stems,
                         has_master,
+                        has_live_recording,
+                        telemetry: st.telemetry.clone(),
+                        stem_mix: st.blueprint.as_ref().map(|b| b.stem_mix.clone()),
+                        decision_traces: st.decision_traces.clone(),
                     });
                 }
             }
@@ -1338,6 +1357,7 @@ pub async fn handle_list_versions(
                 ];
             }
             let has_master = st.has_stem(STEM_FINAL_MASTER);
+            let has_live_recording = st.has_stem(STEM_LIVE_RECORDING);
             let ver_title = st
                 .blueprint
                 .as_ref()
@@ -1358,6 +1378,10 @@ pub async fn handle_list_versions(
                 prompt: if st.style_prompt.is_empty() { None } else { Some(st.style_prompt.clone()) },
                 stems,
                 has_master,
+                has_live_recording,
+                telemetry: st.telemetry.clone(),
+                stem_mix: st.blueprint.as_ref().map(|b| b.stem_mix.clone()),
+                decision_traces: st.decision_traces.clone(),
             });
         }
     }
@@ -2236,6 +2260,9 @@ pub async fn handle_mix_song(
                 "from_version": from_v,
                 "to_version": final_state.version,
                 "version": final_state.version,
+                "judge_score": final_state.judge_score,
+                "telemetry": final_state.telemetry,
+                "has_live_recording": final_state.has_stem(STEM_LIVE_RECORDING),
                 "stem_mix": stem_mix,
                 "audio_urls": audio_urls,
                 "state": final_state,

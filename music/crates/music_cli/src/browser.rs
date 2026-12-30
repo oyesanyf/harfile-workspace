@@ -1,18 +1,45 @@
 use std::time::Duration;
 use log::{info, warn};
 
-/// Launches the default web browser to the specified URL.
-/// On Windows, executes `cmd /C start "" "<url>"` with `CREATE_NO_WINDOW (0x08000000)`
-/// to eliminate console window flash.
+/// Launches the default web browser to the specified URL without ever spawning a DOS/console window.
+/// On Windows, calls native Win32 `ShellExecuteW` directly (zero `cmd.exe` or console host).
 pub fn open_browser_raw(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        const SW_SHOWNORMAL: i32 = 1;
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = OsStr::new(url).encode_wide().chain(std::iter::once(0)).collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc <= 32 {
+            return Err(std::io::Error::other(format!(
+                "ShellExecuteW failed to open URL '{}' (code {})",
+                url, rc
+            )));
+        }
     }
 
     #[cfg(target_os = "macos")]

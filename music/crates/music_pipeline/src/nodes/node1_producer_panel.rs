@@ -192,8 +192,10 @@ impl OllamaProducerPanelNode {
                 _ => {
                     let topic = if !state.lyrics_topic.trim().is_empty() {
                         state.lyrics_topic.as_str()
+                    } else if !state.style_prompt.trim().is_empty() {
+                        state.style_prompt.as_str()
                     } else {
-                        state.genre.as_str()
+                        ""
                     };
                     compose_offline_structured_lyrics(topic, &state.style_prompt).formatted_lyrics
                 }
@@ -340,7 +342,7 @@ impl OllamaProducerPanelNode {
             }
         }
 
-        compose_offline_structured_lyrics(genre_name, genre_name).formatted_lyrics
+        compose_offline_structured_lyrics("", genre_name).formatted_lyrics
     }
 
     /// Converts EvaluatedSongBlueprint into full domain SongBlueprint.

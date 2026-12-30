@@ -1,4 +1,5 @@
 //! music_cli: Command-line interface, Web Studio REST server, and MCP stdio server.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use std::sync::Arc;
 use clap::Parser;
@@ -9,8 +10,36 @@ use music_cli::presets;
 use music_cli::rest_server;
 use music_pipeline::runner::{PipelineConfig, PipelineRunner};
 
+/// On Windows, `music_cli` uses the `windows` subsystem so launching the app never creates
+/// a DOS/console window. When invoked interactively from an existing terminal without redirected
+/// stdio pipes, attach quietly to the parent console so CLI flags (`--help`, etc.) still print.
+#[cfg(windows)]
+fn attach_parent_console_if_needed() {
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const FILE_TYPE_UNKNOWN: u32 = 0;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn GetFileType(h_file: isize) -> u32;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+
+    unsafe {
+        let h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h_out == 0 || h_out == -1 || GetFileType(h_out) == FILE_TYPE_UNKNOWN {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console_if_needed() {}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    attach_parent_console_if_needed();
     let args = CliArgs::parse();
 
     let runner_config = PipelineConfig::default()

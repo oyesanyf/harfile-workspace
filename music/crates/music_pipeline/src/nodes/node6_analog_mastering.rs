@@ -126,16 +126,16 @@ impl AnalogMasteringNode {
 
         let base_scale_for = |chan_id: &str| -> f32 {
             match chan_id {
-                "vocals" => 0.245,
-                "backing_harmonies" => 0.095,
-                "drums" => 0.130,
-                "bass" => 0.122,
-                "guitar" => 0.110,
-                "keys_synths" => 0.100,
-                "percussion_fills" => 0.064,
-                "ambience_fx" => 0.064,
-                "live_recording" => 0.235,
-                _ => 0.100,
+                "vocals" => 0.275,
+                "backing_harmonies" => 0.105,
+                "drums" => 0.185,
+                "bass" => 0.215,
+                "guitar" => 0.130,
+                "keys_synths" => 0.125,
+                "percussion_fills" => 0.075,
+                "ambience_fx" => 0.075,
+                "live_recording" => 0.265,
+                _ => 0.115,
             }
         };
 
