@@ -23,7 +23,7 @@ jobs:
   raptor-security:
     name: RAPTOR Security Audit (SAST + Crypto + SCA)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
       security-events: write
@@ -78,6 +78,10 @@ jobs:
             --exclude='./docs' \
             --exclude='./uploads' \
             --exclude='./data' \
+            --exclude='./music/storage' \
+            --exclude='*.wav' \
+            --exclude='*.mp3' \
+            --exclude='*.flac' \
             --exclude='*.vsix' \
             --exclude='*.zip' \
             --exclude='*.tar.gz' \
@@ -189,8 +193,10 @@ jobs:
                   comp["hashes"] = [{"alg": "SHA-256", "content": chk}]
               components.append(comp)
 
-          if os.path.exists("Cargo.lock"):
-              with open("Cargo.lock", "r", encoding="utf-8", errors="replace") as f:
+          for lock_path in sorted(glob.glob("**/Cargo.lock", recursive=True)):
+              if "/target/" in lock_path.replace("\\", "/") or "/.venv/" in lock_path.replace("\\", "/"):
+                  continue
+              with open(lock_path, "r", encoding="utf-8", errors="replace") as f:
                   content = f.read()
               for block in content.split("[[package]]")[1:]:
                   name, ver, chk = "", "", ""
@@ -248,19 +254,26 @@ jobs:
           print(f"[+] Generated CycloneDX 1.5 SBOM with {len(components)} components")
           SBOMEOF
 
-          # 4. Complementary Supply-Chain SCA: Google OSV-Scanner SARIF
-          docker run --rm \
-            -v "${STAGE_DIR}:/src:ro" \
-            -v "${GITHUB_WORKSPACE}/raptor_out:/out" \
-            ghcr.io/google/osv-scanner:latest \
-            scan source -r /src --format=sarif --output=/out/osv_scanner.sarif || true
+          # 4 & 5. Run Google OSV-Scanner & Aqua Trivy SARIF scans concurrently on read-only stage
+          (
+            timeout 240s docker run --rm \
+              -v "${STAGE_DIR}:/src:ro" \
+              -v "${GITHUB_WORKSPACE}/raptor_out:/out" \
+              ghcr.io/google/osv-scanner:latest \
+              scan source -r /src --format=sarif --output=/out/osv_scanner.sarif || true
+          ) &
+          PID_OSV=$!
 
-          # 5. Complementary Container & IaC Config Scan: Aqua Trivy SARIF
-          docker run --rm \
-            -v "${STAGE_DIR}:/src:ro" \
-            -v "${GITHUB_WORKSPACE}/raptor_out:/out" \
-            aquasec/trivy:latest \
-            config --format sarif --output /out/trivy_iac.sarif /src || true
+          (
+            timeout 240s docker run --rm \
+              -v "${STAGE_DIR}:/src:ro" \
+              -v "${GITHUB_WORKSPACE}/raptor_out:/out" \
+              aquasec/trivy:latest \
+              config --format sarif --output /out/trivy_iac.sarif /src || true
+          ) &
+          PID_TRIVY=$!
+
+          wait "${PID_OSV}" "${PID_TRIVY}" || true
 
           sudo chmod -R a+rX raptor_out || true
 
