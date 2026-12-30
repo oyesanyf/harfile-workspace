@@ -979,13 +979,32 @@ pub fn process_master_bus(
         out.samples[f * 2 + 1] = sum_r;
     }
 
-    // 5. Integrated Loudness Calibration toward target_lufs (bounded safe gain)
+    // 5. Integrated Loudness Calibration toward target_lufs with transparent crest-factor leveling
     let rms = out.rms_level();
     if rms > 1e-4 {
         let current_lufs = 20.0 * rms.log10() - 0.691;
-        let delta_db = (clean.target_lufs - current_lufs).clamp(-6.0, 9.0);
+        let delta_db = (clean.target_lufs - current_lufs).clamp(-6.0, 16.0);
         let makeup = 10.0f32.powf(delta_db / 20.0);
         out.scale_gain(makeup);
+    }
+
+    // 5b. Transparent mastering crest-factor control before brickwall ceiling so mixes hit commercial
+    //     -14 LUFS loudness cleanly while preserving punchy dynamics (10-14 dB DR, zero clipping).
+    let mut master_leveler = ChannelCompressor::new(-6.0, 3.0, 4.0, 95.0, 0.0, out.sample_rate);
+    for f in 0..frames {
+        let (cl, cr) = master_leveler.process_stereo_frame(out.samples[f * 2], out.samples[f * 2 + 1]);
+        out.samples[f * 2] = cl;
+        out.samples[f * 2 + 1] = cr;
+    }
+
+    // Second fine loudness trim after mastering bus compression if still more than 1.5 dB below target
+    let post_rms = out.rms_level();
+    if post_rms > 1e-4 {
+        let post_lufs = 20.0 * post_rms.log10() - 0.691;
+        let trim_db = (clean.target_lufs - post_lufs).clamp(-3.0, 6.0);
+        if trim_db.abs() > 0.4 {
+            out.scale_gain(10.0f32.powf(trim_db / 20.0));
+        }
     }
 
     // 6. Lookahead Brickwall Soft-Knee Limiter strictly <= 0.966 (-0.3 dBFS)

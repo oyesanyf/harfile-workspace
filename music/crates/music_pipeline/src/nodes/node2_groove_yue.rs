@@ -450,7 +450,23 @@ impl GrooveAndYueSynthesisNode {
         } else {
             "One love, one heart, let us get together and feel alright"
         };
-        synth.synthesize_melodic_vocal_track(duration_secs, bpm, key_root_hz, lyrics)
+        let is_minor = state.key_signature.to_ascii_lowercase().contains("minor")
+            || state.key_signature.to_ascii_lowercase().contains("dorian")
+            || state.key_signature.to_ascii_lowercase().contains("blues");
+        let seed: u64 = state
+            .song_id
+            .bytes()
+            .fold(0x9E37_79B9u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+        synth.synthesize_reference_conditioned_vocal_track(
+            duration_secs,
+            bpm,
+            key_root_hz,
+            is_minor,
+            lyrics,
+            seed,
+            false,
+            None,
+        )
     }
 
     /// Helper to convert key signature name into fundamental root frequency in Hz.

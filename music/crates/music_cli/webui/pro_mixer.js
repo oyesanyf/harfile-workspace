@@ -429,12 +429,13 @@
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
         const bust = Date.now();
+        const separatedSet = new Set(Array.isArray(data.separated_stems) ? data.separated_stems : []);
         document.querySelectorAll('.stem-strip').forEach(strip => {
           const stem = strip.dataset.stem;
+          if (stem === 'live_recording') return;
           const aud = strip.querySelector('.stem-audio-element');
-          if (aud && data.audio_urls && data.audio_urls[stem]) {
+          if (aud && data.audio_urls && data.audio_urls[stem] && (separatedSet.size === 0 || separatedSet.has(stem))) {
             aud.src = `${data.audio_urls[stem]}?t=${bust}`;
-            aud.load();
           }
         });
         DOM.deckStatusMsg.textContent = `✓ Source Separation (${data.backend}) split into ${(data.separated_stems || []).length} editable stems!`;
@@ -587,6 +588,11 @@
         if (aud && data.audio_url) {
           aud.src = `${data.audio_url}?t=${Date.now()}`;
           aud.load();
+        }
+        const curVer = State.songs[State.activeSongId]?.versions[State.activeVersion || 1];
+        if (curVer && data.audio_url) {
+          curVer.hasLiveRecording = true;
+          if (curVer.audioUrls) curVer.audioUrls.live_recording = data.audio_url;
         }
         if (statusText) {
           statusText.textContent = `✓ ${label} (${(data.duration_secs || 0).toFixed(1)}s • Shared Room & Tape Bus Ready)`;

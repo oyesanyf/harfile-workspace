@@ -402,7 +402,7 @@ impl MelodicSingingSynthesizer {
         let sanitized: String = clean_lyrics
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ',' | '.' | '\'' | '-'))
-            .take(460)
+            .take(2200)
             .collect();
 
         let seq = PSOLA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -429,7 +429,10 @@ impl MelodicSingingSynthesizer {
         let mut cmd = std::process::Command::new("powershell");
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script]);
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script]);
 
         let status = cmd.status().ok()?;
         if !status.success() || !temp_wav.exists() {
@@ -586,30 +589,41 @@ impl MelodicSingingSynthesizer {
         [verse_hook, chorus_hook, roots_bridge]
     }
 
-    /// Single-Impulse Asymmetric Glottal Grain Overlap-Add (`[-48, +112]` around `mark.center_idx`).
-    /// Total window width is 160 samples (3.33 ms at 48 kHz), which is strictly < 75% of a single
-    /// source pitch period so ZERO neighboring glottal pulses ever enter the grain!
+    /// Single-Impulse Asymmetric Glottal Grain Overlap-Add (`[-52, +116]` around `mark.center_idx`).
+    /// Sub-grain crossfades between adjacent glottal marks `m0` and `m1` so pitch & vowel transitions
+    /// stay smooth and less metallic while strictly isolating a single glottal closure pulse.
     #[inline]
     fn overlap_add_single_impulse_grain(
         speech: &[f32],
         m0: PsolaPitchMark,
+        m1: PsolaPitchMark,
+        frac: f32,
         synth_center: usize,
         gain: f32,
         out_buf: &mut [f32],
     ) {
-        let pre_w: isize = 48;   // 1.00 ms pre-closure onset
-        let post_w: isize = 112; // 2.33 ms single-impulse formant decay (strictly < 1 speaking period!)
+        let pre_w: isize = 52;   // 1.08 ms pre-closure onset
+        let post_w: isize = 116; // 2.42 ms single-impulse formant decay (strictly < 1 speaking period!)
+        let w1 = frac.clamp(0.0, 1.0);
+        let w0 = 1.0 - w1;
         for offset in -pre_w..=post_w {
             let dst_idx = synth_center as isize + offset;
             if dst_idx < 0 || (dst_idx as usize) >= out_buf.len() {
                 continue;
             }
             let s0_idx = m0.center_idx as isize + offset;
-            let sample = if s0_idx >= 0 && (s0_idx as usize) < speech.len() {
+            let s1_idx = m1.center_idx as isize + offset;
+            let s0 = if s0_idx >= 0 && (s0_idx as usize) < speech.len() {
                 speech[s0_idx as usize]
             } else {
                 0.0
             };
+            let s1 = if s1_idx >= 0 && (s1_idx as usize) < speech.len() {
+                speech[s1_idx as usize]
+            } else {
+                s0
+            };
+            let sample = s0 * w0 + s1 * w1;
 
             let win = if offset < 0 {
                 let norm = (offset + pre_w) as f32 / pre_w as f32;
@@ -688,6 +702,12 @@ impl MelodicSingingSynthesizer {
         let psola_data = self.render_psola_source(lyrics, frames);
 
         if let Some((ref speech, ref marks)) = psola_data {
+            // Pace lyric progression smoothly across the full song duration so all sections sing
+            // sequentially without truncating or looping back to Verse 1 mid-song.
+            let active_singing_frames = (frames as f64) * 0.92;
+            let est_source_frames = marks.iter().map(|m| m.period.max(150) as f64).sum::<f64>().max(1.0);
+            let natural_pace = (est_source_frames / active_singing_frames.max(1.0)).clamp(0.42, 0.92);
+
             let mut synth_pos = 120.0f64;
             let mut mark_cursor = 0.0f64;
             let mut smoothed_freq = vocal_root;
@@ -728,10 +748,17 @@ impl MelodicSingingSynthesizer {
                     };
                     let vibrato = (2.0 * PI * self.vibrato_freq * t).sin() * vib_depth;
                     let target_hz = base_target_hz * (1.0 + vibrato);
-                    // Fast portamento between melody notes so each musical pitch steps cleanly
-                    smoothed_freq = smoothed_freq * 0.62 + target_hz * 0.38;
+                    // Smooth natural portamento between melody notes
+                    smoothed_freq = smoothed_freq * 0.68 + target_hz * 0.32;
 
                     let target_period = (sr / smoothed_freq.clamp(130.0, 520.0)) as f64;
+
+                    // Once all lyric marks finish singing, smoothly taper into an instrumental outro
+                    if mark_cursor >= (marks.len() as f64 - 1.0) {
+                        break;
+                    }
+                    let remaining_marks = ((marks.len() as f64 - 1.0) - mark_cursor).max(0.0);
+                    let outro_taper = (remaining_marks / 48.0).clamp(0.0, 1.0) as f32;
 
                     // Legato phrase envelope: stays at 1.0 between notes inside an 8-beat line,
                     // only tapering at the end of a phrase (`note.is_phrase_end`) so words never stutter!
@@ -742,26 +769,29 @@ impl MelodicSingingSynthesizer {
                         (note_elapsed_sec / 0.025).min(1.0)
                     } else {
                         1.0
-                    };
+                    } * outro_taper;
 
-                    let idx0 = (mark_cursor.floor() as usize) % marks.len();
+                    let idx0 = (mark_cursor.floor() as usize).min(marks.len().saturating_sub(1));
+                    let idx1 = (idx0 + 1).min(marks.len().saturating_sub(1));
+                    let frac = (mark_cursor - mark_cursor.floor()) as f32;
                     let m0 = marks[idx0];
+                    let m1 = marks[idx1];
 
                     let density_comp = (target_period as f32 / 160.0).clamp(0.60, 1.20);
-                    let lead_gain = note_env * density_comp * 0.92;
+                    let lead_gain = note_env * density_comp * 0.94;
 
                     Self::overlap_add_single_impulse_grain(
-                        speech, m0, f_idx, lead_gain, &mut psola_l,
+                        speech, m0, m1, frac, f_idx, lead_gain, &mut psola_l,
                     );
                     Self::overlap_add_single_impulse_grain(
-                        speech, m0, f_idx, lead_gain, &mut psola_r,
+                        speech, m0, m1, frac, f_idx, lead_gain, &mut psola_r,
                     );
 
-                    // Stretch voiced vowels (0.50x) so sung notes hold melodically; advance consonants at 0.94x
+                    // Stretch voiced vowels smoothly while advancing consonants at song-calibrated pace
                     let speed_rate = if m0.is_voiced && m0.rms > 0.035 {
-                        0.50
+                        (natural_pace * 0.84).clamp(0.40, 0.78)
                     } else {
-                        0.94
+                        (natural_pace * 1.18).clamp(0.68, 1.05)
                     };
                     let period_ratio = target_period / (m0.period.max(150) as f64);
                     mark_cursor += period_ratio * speed_rate;
@@ -779,10 +809,10 @@ impl MelodicSingingSynthesizer {
         let mut harm_f1 = BandpassFormantResonator::new();
         let mut harm_f2 = BandpassFormantResonator::new();
 
-        let mut warmth_eq = BiquadFilter::peaking_eq(280.0, 1.0, 2.2, 2);
-        let mut clarity_eq = BiquadFilter::peaking_eq(2700.0, 1.1, 2.5, 2);
-        let mut deess_eq = BiquadFilter::peaking_eq(5400.0, 1.2, -3.0, 2);
-        let mut reverb = StudioVocalReverb::new(self.sample_rate, 0.17);
+        let mut warmth_eq = BiquadFilter::peaking_eq(260.0, 0.95, 2.6, 2);
+        let mut clarity_eq = BiquadFilter::peaking_eq(2850.0, 1.15, 2.0, 2);
+        let mut deess_eq = BiquadFilter::peaking_eq(5800.0, 1.25, -3.6, 2);
+        let mut reverb = StudioVocalReverb::new(self.sample_rate, 0.16);
 
         let mut lead_phase = 0.0f32;
         let mut harm_high_phase = 0.0f32;
@@ -864,9 +894,10 @@ impl MelodicSingingSynthesizer {
                 }
 
                 let (dry_l, dry_r) = if psola_data.is_some() {
-                    // 76% Single-Impulse TD-PSOLA sung lyrics + 24% harmonic singing pitch lock + Chorus harmony
-                    let l = VocalRaspProcessor::apply_rasp(psola_l[i] * 0.76 + body_pad * 0.24, 0.04) + harm_l;
-                    let r = VocalRaspProcessor::apply_rasp(psola_r[i] * 0.76 + body_pad * 0.24, 0.04) + harm_r;
+                    // 82% sub-grain interpolated TD-PSOLA sung lyrics + 18% warm singing body lock + Chorus harmony
+                    let p_active = (psola_l[i].abs().max(psola_r[i].abs()) * 6.0).clamp(0.0, 1.0);
+                    let l = VocalRaspProcessor::apply_rasp(psola_l[i] * 0.82 + body_pad * 0.18 * p_active, 0.025) + harm_l * p_active;
+                    let r = VocalRaspProcessor::apply_rasp(psola_r[i] * 0.82 + body_pad * 0.18 * p_active, 0.025) + harm_r * p_active;
                     (l, r)
                 } else {
                     (body_pad + harm_l, body_pad + harm_r)
@@ -1048,7 +1079,7 @@ impl MelodicSingingSynthesizer {
              \x20   ff = cands[0] if cands else 'ffmpeg'\n\
              for i in range(13):\n\
              \x20   af = f'rubberband=tempo={{rb_tempos[i]}}:pitch={{rb_pitches[i]}}:formant=preserved:pitchq=quality,highpass=f=95,acompressor=threshold=-20dB:ratio=2.6:makeup=3.5dB'\n\
-             \x20   subprocess.run([ff, '-y', '-i', mp3s[i], '-af', af, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', wavs[i]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n",
+             \x20   subprocess.run([ff, '-y', '-i', mp3s[i], '-af', af, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', wavs[i]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))\n",
             fmt_list(&txt_paths),
             fmt_list(&mp3_paths),
             fmt_list(&wav_paths),
@@ -1057,6 +1088,9 @@ impl MelodicSingingSynthesizer {
         let mut py_cmd = std::process::Command::new("python");
         use std::os::windows::process::CommandExt;
         py_cmd.creation_flags(0x08000000);
+        py_cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         py_cmd.args(["-c", &py_script]);
         let ok = py_cmd.status().map(|s| s.success()).unwrap_or(false);
 

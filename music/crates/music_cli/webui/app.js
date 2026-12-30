@@ -236,8 +236,44 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
     return out;
   }
 
-  function buildSongVersionRecord(songId, versionNum, title, bpm, key, prompt, judgeScore, lyrics, stemMix) {
+  function normalizeTelemetry(rawTelemetry, judgeScore) {
+    const t = (rawTelemetry && typeof rawTelemetry === 'object') ? rawTelemetry : null;
+    const finiteOrNull = (val) => (typeof val === 'number' && Number.isFinite(val)) ? val : null;
+    const peak = t ? finiteOrNull(t.peak_dbfs ?? t.peakDbfs) : null;
+    const rms = t ? finiteOrNull(t.rms_dbfs ?? t.rmsDbfs) : null;
+    const dr = t ? finiteOrNull(t.dynamic_range_db ?? t.dynamicRange) : null;
+    const driftRaw = t ? finiteOrNull(t.tempo_drift_score ?? t.tempoDrift) : null;
+    const clipping = t ? Boolean(t.clipping ?? (t.zeroClipping === false)) : false;
+    const phase = t ? finiteOrNull(t.phase_alignment_score ?? t.phaseCorrelation) : null;
+    const score = finiteOrNull(judgeScore);
+    return {
+      peakDbfs: peak !== null ? Number(peak.toFixed(2)) : null,
+      rmsDbfs: rms !== null ? Number(rms.toFixed(2)) : null,
+      dynamicRange: dr !== null ? Number(dr.toFixed(2)) : null,
+      tempoDrift: driftRaw !== null ? Number((driftRaw * 100).toFixed(2)) : null,
+      zeroClipping: !clipping,
+      phaseAlignment: phase !== null ? Number(phase.toFixed(3)) : null,
+      judgeScore: score !== null ? Number(score.toFixed(2)) : null
+    };
+  }
+
+  function renderTelemetryPills(ver) {
+    const tel = (ver && ver.telemetry) ? ver.telemetry : {};
+    if (DOM.telemPeak) DOM.telemPeak.textContent = tel.peakDbfs !== null && tel.peakDbfs !== undefined ? `${tel.peakDbfs} dBFS` : '—';
+    if (DOM.telemRms) DOM.telemRms.textContent = tel.rmsDbfs !== null && tel.rmsDbfs !== undefined ? `${tel.rmsDbfs} dBFS` : '—';
+    if (DOM.telemDr) DOM.telemDr.textContent = tel.dynamicRange !== null && tel.dynamicRange !== undefined ? `${tel.dynamicRange} dB` : '—';
+    if (DOM.telemDrift) DOM.telemDrift.textContent = tel.tempoDrift !== null && tel.tempoDrift !== undefined ? `${tel.tempoDrift}%` : '—';
+    if (DOM.telemClipping) {
+      DOM.telemClipping.textContent = tel.peakDbfs === null || tel.peakDbfs === undefined
+        ? '—'
+        : (tel.zeroClipping ? '0 Over-Clipping' : 'Clipping Detected');
+    }
+    if (DOM.telemJudge) DOM.telemJudge.textContent = tel.judgeScore !== null && tel.judgeScore !== undefined ? `${tel.judgeScore} / 10.0` : '—';
+  }
+
+  function buildSongVersionRecord(songId, versionNum, title, bpm, key, prompt, judgeScore, lyrics, stemMix, rawTelemetry, hasLiveRecording) {
     const base = `/api/songs/${songId}/versions/${versionNum}/audio`;
+    const hasLive = Boolean(hasLiveRecording);
     return {
       version: versionNum,
       title: title,
@@ -248,14 +284,8 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       lyrics: lyrics || '',
       stemMix: stemMix || { channels: createDefaultMixerState(), master_gain_db: 0.0, analog_tape_warmth: 0.35 },
       decisionTraces: [],
-      telemetry: {
-        peakDbfs: -0.1,
-        rmsDbfs: versionNum === 1 ? -12.4 : -11.8,
-        dynamicRange: versionNum === 1 ? 11.8 : 12.1,
-        tempoDrift: 0.01,
-        zeroClipping: true,
-        judgeScore: judgeScore || (versionNum === 1 ? 9.4 : 9.7)
-      },
+      hasLiveRecording: hasLive,
+      telemetry: normalizeTelemetry(rawTelemetry, judgeScore),
       audioUrls: {
         master: `${base}/final_master`,
         vocals: `${base}/vocals`,
@@ -266,7 +296,7 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
         keys_synths: `${base}/keys_synths`,
         percussion_fills: `${base}/percussion_fills`,
         ambience_fx: `${base}/ambience_fx`,
-        live_recording: `${base}/live_recording`
+        live_recording: hasLive ? `${base}/live_recording` : ''
       },
       suggestedIterations: [
         '✨ Bring lead vocals +2.5 dB forward with crisp 10 kHz air',
@@ -1888,16 +1918,21 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       }
       const prevVer = State.songs[State.activeSongId]?.versions[State.activeVersion] || {};
       const nextVerNum = data.to_version;
+      const bounceTelemetry = data.telemetry || (data.state && data.state.telemetry) || null;
+      const bounceJudge = data.judge_score ?? (data.state && data.state.judge_score) ?? (prevVer.telemetry ? prevVer.telemetry.judgeScore : null);
+      const bounceHasLive = Boolean(data.has_live_recording ?? prevVer.hasLiveRecording);
       State.songs[State.activeSongId].versions[nextVerNum] = buildSongVersionRecord(
         State.activeSongId,
         nextVerNum,
         prevVer.title || State.songs[State.activeSongId].title,
         prevVer.bpm || 80,
         prevVer.key || 'G Major',
-        `Custom 8-Channel DAW Mix Bounce from v${data.from_version}`,
-        prevVer.telemetry ? prevVer.telemetry.judgeScore : 9.6,
+        `Custom 9-Channel DAW Mix Bounce from v${data.from_version}`,
+        bounceJudge,
         prevVer.lyrics || '',
-        data.stem_mix || mixPayload
+        data.stem_mix || mixPayload,
+        bounceTelemetry,
+        bounceHasLive
       );
       renderSidebarSongsList();
       switchVersion(nextVerNum, true);
@@ -1945,11 +1980,15 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       DOM.deckStatusMsg.textContent = `Stem '${stem}' regenerated cleanly (v${data.version || State.activeVersion})!`;
       if (data.version && State.songs[State.activeSongId]) {
         const prev = State.songs[State.activeSongId].versions[State.activeVersion] || {};
+        const regenTelem = (data.state && data.state.telemetry) || null;
+        const regenJudge = (data.state && data.state.judge_score) ?? (prev.telemetry ? prev.telemetry.judgeScore : null);
+        const regenHasLive = Boolean((data.state && data.state.stem_paths && data.state.stem_paths.live_recording) || prev.hasLiveRecording);
         State.songs[State.activeSongId].versions[data.version] = buildSongVersionRecord(
           State.activeSongId, data.version, prev.title || State.activeSongId,
           prev.bpm || 100, prev.key || 'C Major', prev.prompt || '',
-          prev.telemetry ? prev.telemetry.judgeScore : 9.4, prev.lyrics || '',
-          (data.state && data.state.blueprint && data.state.blueprint.stem_mix) || prev.stemMix
+          regenJudge, prev.lyrics || '',
+          (data.state && data.state.blueprint && data.state.blueprint.stem_mix) || prev.stemMix,
+          regenTelem, regenHasLive
         );
         renderSidebarSongsList();
         switchVersion(data.version, false);
@@ -1986,12 +2025,20 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
       DOM.btnRemasterTrack.textContent = '✓ Mastered';
-      DOM.deckStatusMsg.textContent = `Mastered with profile '${profile}' (Peak ${data.telemetry ? data.telemetry.peak_dbfs.toFixed(1) : '-0.3'} dBFS)!`;
+      const masterTelem = data.telemetry || (data.state && data.state.telemetry) || null;
+      DOM.deckStatusMsg.textContent = `Mastered with profile '${profile}' (Peak ${masterTelem && typeof masterTelem.peak_dbfs === 'number' ? masterTelem.peak_dbfs.toFixed(2) : '-0.30'} dBFS)!`;
       const ver = State.songs[State.activeSongId]?.versions[State.activeVersion];
-      if (ver && ver.audioUrls && ver.audioUrls.master) {
-        const baseMaster = ver.audioUrls.master.split('?')[0];
-        DOM.masterAudio.src = `${baseMaster}?t=${Date.now()}`;
-        DOM.masterAudio.load();
+      if (ver) {
+        if (masterTelem) {
+          const masterJudge = (data.state && data.state.judge_score) ?? (ver.telemetry ? ver.telemetry.judgeScore : null);
+          ver.telemetry = normalizeTelemetry(masterTelem, masterJudge);
+          renderTelemetryPills(ver);
+        }
+        if (ver.audioUrls && ver.audioUrls.master) {
+          const baseMaster = ver.audioUrls.master.split('?')[0];
+          DOM.masterAudio.src = `${baseMaster}?t=${Date.now()}`;
+          DOM.masterAudio.load();
+        }
       }
       refreshRealMasterWaveform(State.activeSongId, State.activeVersion);
       setTimeout(() => {
@@ -2247,10 +2294,16 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       const stemName = strip.dataset.stem;
       const audioEl = strip.querySelector('.stem-audio-element');
       const urlKey = stemKeyMap[stemName] || stemName;
-      if (audioEl && ver.audioUrls && ver.audioUrls[urlKey]) {
-        audioEl.pause();
+      if (!audioEl) return;
+      audioEl.pause();
+      if (stemName === 'live_recording' && !ver.hasLiveRecording) {
+        audioEl.removeAttribute('src');
+        return;
+      }
+      if (ver.audioUrls && ver.audioUrls[urlKey]) {
         audioEl.src = ver.audioUrls[urlKey];
-        audioEl.load();
+      } else {
+        audioEl.removeAttribute('src');
       }
     });
     if (ver.stemMix) {
@@ -2264,13 +2317,8 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
       renderDecisionAuditList(ver.decisionTraces);
     }
 
-    // Update Telemetry Pills
-    if (DOM.telemPeak) DOM.telemPeak.textContent = `${ver.telemetry.peakDbfs} dBFS`;
-    if (DOM.telemRms) DOM.telemRms.textContent = `${ver.telemetry.rmsDbfs} dBFS`;
-    if (DOM.telemDr) DOM.telemDr.textContent = `${ver.telemetry.dynamicRange} dB`;
-    if (DOM.telemDrift) DOM.telemDrift.textContent = `${ver.telemetry.tempoDrift}%`;
-    if (DOM.telemClipping) DOM.telemClipping.textContent = ver.telemetry.zeroClipping ? '0 Over-Clipping' : 'Clipping Detected';
-    if (DOM.telemJudge) DOM.telemJudge.textContent = `${ver.telemetry.judgeScore} / 10.0`;
+    // Update Telemetry Pills from real manifest/API telemetry
+    renderTelemetryPills(ver);
 
     // Update Sliders
     if (DOM.sliderBpm) DOM.sliderBpm.value = ver.bpm;
@@ -2307,7 +2355,8 @@ Log-drum sub-bass rolling, singing our triumphant song!`;
         const activeLabel = getActiveOutputDeviceLabel();
         DOM.deckStatusMsg.textContent = `▶ Playing "${ver.title}" (v${targetVer}) → ${activeLabel}`;
       }).catch((err) => {
-        DOM.deckStatusMsg.textContent = `Loaded "${ver.title}" (click ▶ Play to start audio): ${err && err.message ? err.message : ''}`;
+        if (err && err.name === 'AbortError') return;
+        DOM.deckStatusMsg.textContent = `Loaded "${ver.title}" (click ▶ Play to start audio)`;
       });
     }
   }
@@ -3257,6 +3306,8 @@ Grace and love shining forevermore!`
       };
     }
 
+    const iterTelemetry = (data && (data.telemetry || (data.state && data.state.telemetry))) || null;
+    const iterJudge = (data && (data.judge_score ?? (data.state && data.state.judge_score))) ?? null;
     song.versions[actualVer] = {
       version: actualVer,
       title: `${song.title} (v${actualVer} Iteration)`,
@@ -3265,14 +3316,8 @@ Grace and love shining forevermore!`
       engineMode: 'pure_rust',
       prompt: feedback,
       lyrics: (data && data.lyrics) ? data.lyrics : (song.versions[State.activeVersion]?.lyrics || ''),
-      telemetry: {
-        peakDbfs: -0.1,
-        rmsDbfs: -11.9,
-        dynamicRange: 12.0,
-        tempoDrift: 0.01,
-        zeroClipping: true,
-        judgeScore: (data && data.judge_score) ? data.judge_score : 9.6
-      },
+      hasLiveRecording: Boolean(data && data.has_live_recording),
+      telemetry: normalizeTelemetry(iterTelemetry, iterJudge),
       audioUrls: resolvedAudioUrls,
       suggestedIterations: [
         '✨ Add vocal harmonization on Chorus',
@@ -3646,6 +3691,9 @@ Grace and love shining forevermore!`
           );
         }
       }
+      const createdTelem = data.telemetry || (data.state && data.state.telemetry) || null;
+      const createdJudge = data.judge_score ?? (data.state && data.state.judge_score) ?? null;
+      const createdHasLive = Boolean(data.has_live_recording);
       const verRec = buildSongVersionRecord(
         newId,
         1,
@@ -3653,12 +3701,15 @@ Grace and love shining forevermore!`
         resolvedBpm,
         resolvedKey,
         promptText,
-        9.8,
+        createdJudge,
         resolvedLyrics,
         (data.state && data.state.blueprint && data.state.blueprint.stem_mix)
           || (data.state && data.state.stem_mix)
-          || undefined
+          || undefined,
+        createdTelem,
+        createdHasLive
       );
+      verRec.audioUrls.master = `/api/songs/${newId}/versions/1/audio/final_master?t=${Date.now()}`;
       verRec.decisionTraces = traces;
       State.songs[newId] = {
         id: newId,
@@ -3676,12 +3727,6 @@ Grace and love shining forevermore!`
       State.activeSongId = newId;
       setCapsuleMode(true);
       switchVersion(1, true);
-      if (DOM.masterAudio) {
-        const bust = Date.now();
-        DOM.masterAudio.src = `/api/songs/${newId}/versions/1/audio/final_master?t=${bust}`;
-        DOM.masterAudio.load();
-        DOM.masterAudio.play().catch(() => {});
-      }
       renderCreatedSongIntoBubble(pendingBubble, {
         id: newId,
         title: newTitle,
@@ -3961,9 +4006,11 @@ Grace and love shining forevermore!`
               v.bpm || 80,
               v.key_signature || 'G Major',
               v.prompt || v.iteration_summary || 'Synthesized via Open-Weight Studio Master.',
-              v.judge_score || 9.8,
+              v.judge_score ?? null,
               v.lyrics || undefined,
-              v.stem_mix || undefined
+              v.stem_mix || undefined,
+              v.telemetry || null,
+              Boolean(v.has_live_recording)
             );
             verRec.decisionTraces = Array.isArray(v.decision_traces) ? v.decision_traces : [];
             versionsObj[v.version] = verRec;
@@ -5050,8 +5097,11 @@ Grace and love shining forevermore!`
             track.bpm || 80,
             track.key_signature || 'G Major',
             'Album Master Track',
-            9.9,
-            track.lyrics || ''
+            track.judge_score ?? null,
+            track.lyrics || '',
+            track.stem_mix || undefined,
+            track.telemetry || null,
+            Boolean(track.has_live_recording)
           )
         }
       };

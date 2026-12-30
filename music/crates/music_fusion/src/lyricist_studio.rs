@@ -269,15 +269,144 @@ pub async fn write_lyrics_from_prompt(
     compose_offline_structured_lyrics(effective_topic, style_prompt)
 }
 
+/// Extracts a clean, singable poetic theme from `raw_topic` / `style_prompt`.
+/// Never allows raw catalog genre names (e.g. "Global Radio Pop Hit") or technical production
+/// metadata ("122 BPM", "F# minor", "clean modern radio mix") to be interpolated verbatim into lyrics.
+pub fn extract_poetic_lyric_topic(raw_topic: &str, style_prompt: &str) -> String {
+    let style_low = format!("{} {}", raw_topic, style_prompt).to_ascii_lowercase();
+    let default_motif = if style_low.contains("synth")
+        || style_low.contains("cyber")
+        || style_low.contains("electronic")
+        || style_low.contains("pop")
+        || style_low.contains("edm")
+        || style_low.contains("house")
+    {
+        "midnight starlight"
+    } else if style_low.contains("rock")
+        || style_low.contains("metal")
+        || style_low.contains("blues")
+        || style_low.contains("punk")
+    {
+        "thunder on open roads"
+    } else if style_low.contains("reggae") || style_low.contains("dub") {
+        "morning light and unity"
+    } else if style_low.contains("jazz") || style_low.contains("soul") || style_low.contains("r&b") {
+        "velvet city rain"
+    } else if style_low.contains("afrobeat") || style_low.contains("amapiano") {
+        "golden sunrise rhythm"
+    } else {
+        "silver horizons"
+    };
+
+    let candidate = raw_topic.trim();
+    if candidate.is_empty() {
+        return default_motif.to_string();
+    }
+
+    let cand_low = candidate.to_ascii_lowercase();
+    // Exact catalog genre names or generic auto-generated studio descriptions should never be sung literally.
+    let catalog_genre_phrases = [
+        "global radio pop hit",
+        "modern radio pop",
+        "modern pop",
+        "roots reggae",
+        "afrobeats hit",
+        "amapiano groove",
+        "modal jazz",
+        "jazz fusion",
+        "blues rock",
+        "hip-hop",
+        "cinematic orchestral",
+        "edm / club house",
+        "latin bossa nova",
+        "soul & gospel",
+        "studio ",
+    ];
+    if catalog_genre_phrases
+        .iter()
+        .any(|g| cand_low == *g || cand_low.starts_with(g))
+    {
+        return default_motif.to_string();
+    }
+
+    // If this looks like a production prompt (contains BPM / mix / genre / vocal instructions),
+    // extract only evocative non-technical imagery words; if none remain, use the genre-matched poetic motif.
+    let looks_technical = cand_low.contains("bpm")
+        || cand_low.contains(" mix")
+        || cand_low.contains("master")
+        || cand_low.contains("vocals")
+        || cand_low.contains("arpeggio")
+        || cand_low.contains("synth")
+        || cand_low.contains("bass")
+        || cand_low.contains("drums")
+        || cand_low.contains("guitar")
+        || cand_low.contains("minor")
+        || cand_low.contains("major")
+        || cand_low.starts_with("make ")
+        || cand_low.starts_with("create ")
+        || cand_low.starts_with("write ")
+        || cand_low.starts_with("generate ");
+
+    if !looks_technical {
+        let trimmed = candidate
+            .split(['.', '\n'])
+            .next()
+            .unwrap_or(candidate)
+            .trim();
+        let words: Vec<&str> = trimmed.split_whitespace().take(6).collect();
+        if !words.is_empty() {
+            return words.join(" ");
+        }
+        return default_motif.to_string();
+    }
+
+    const TECH_STOPWORDS: &[&str] = &[
+        "make", "create", "write", "generate", "compose", "produce", "build", "give", "me",
+        "a", "an", "the", "with", "and", "or", "in", "on", "of", "for", "to", "at", "by",
+        "song", "track", "music", "beat", "anthem", "hit", "piece", "tune", "melody", "vibe",
+        "bpm", "tempo", "key", "major", "minor", "dorian", "scale", "chord", "chords",
+        "mix", "mixed", "mixing", "master", "mastered", "mastering", "radio", "modern",
+        "clean", "punchy", "warm", "crisp", "tight", "heavy", "loud", "bright", "upbeat",
+        "slow", "fast", "studio", "production", "arrangement", "style", "genre", "global",
+        "pop", "synthpop", "rock", "jazz", "reggae", "dub", "edm", "house", "trap", "hip",
+        "hop", "rap", "afrobeats", "amapiano", "blues", "metal", "folk", "country", "soul",
+        "gospel", "classical", "orchestral", "cinematic", "bossa", "latin", "indie", "lofi",
+        "vocal", "vocals", "voice", "singer", "singing", "female", "male", "tenor", "soprano",
+        "baritone", "choir", "harmony", "harmonies", "synth", "synths", "arpeggio", "arpeggios",
+        "bass", "bassline", "sub", "drums", "drum", "kick", "snare", "guitar", "piano", "keys",
+        "organ", "brass", "strings", "percussion", "reverb", "delay", "echo", "analog", "tape",
+        "stereo", "wide", "deep", "high", "low", "mid", "eq", "compression", "instrumental",
+        "a#", "b", "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "bb", "db", "eb", "gb", "ab",
+    ];
+
+    let poetic_words: Vec<String> = candidate
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '#')
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| !w.is_empty())
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .filter(|w| {
+            let low = w.to_ascii_lowercase();
+            low.len() >= 3 && !TECH_STOPWORDS.contains(&low.as_str())
+        })
+        .take(4)
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+
+    if poetic_words.len() >= 2 {
+        poetic_words.join(" ")
+    } else if poetic_words.len() == 1 {
+        format!("{} {}", poetic_words[0], default_motif)
+    } else {
+        default_motif.to_string()
+    }
+}
+
 /// Genre-aware deterministic offline songwriter used when Ollama is stopped or unloaded.
-///Adapts motifs, cadence, and instrumentation breaks to the requested genre rather than repeating one preset.
+/// Adapts motifs, cadence, and instrumentation breaks to the requested genre rather than repeating one preset.
 pub fn compose_offline_structured_lyrics(topic: &str, style_prompt: &str) -> StructuredLyricsResult {
     let style_low = style_prompt.to_ascii_lowercase();
-    let topic_clean = if topic.trim().is_empty() {
-        "midnight skyline and open roads"
-    } else {
-        topic.trim()
-    };
+    let hook_owned = extract_poetic_lyric_topic(topic, style_prompt);
+    let hook_focus = hook_owned.as_str();
 
     let solo_label = if style_low.contains("synth") || style_low.contains("edm") || style_low.contains("house") || style_low.contains("cyber") {
         "Synth Solo"
@@ -288,12 +417,6 @@ pub fn compose_offline_structured_lyrics(topic: &str, style_prompt: &str) -> Str
     } else {
         "Guitar Solo"
     };
-
-    let hook_focus = topic_clean
-        .split(['.', ',', '\n'])
-        .next()
-        .unwrap_or(topic_clean)
-        .trim();
 
     let sections = if style_low.contains("synth") || style_low.contains("cyber") || style_low.contains("electronic") || style_low.contains("pop") {
         vec![
@@ -563,5 +686,27 @@ mod tests {
         assert!(res.formatted_lyrics.contains("[Chorus]"));
         assert!(res.formatted_lyrics.contains("[Synth Solo]"));
         assert!(!res.formatted_lyrics.to_ascii_lowercase().contains("reggae"));
+    }
+
+    #[test]
+    fn test_offline_composer_never_injects_genre_catalog_label_or_bpm_into_lyrics() {
+        let res1 = compose_offline_structured_lyrics(
+            "Global Radio Pop Hit",
+            "Make an upbeat 122 BPM synthpop anthem in F# minor with dreamy female vocals and clean modern radio mix",
+        );
+        let low1 = res1.formatted_lyrics.to_ascii_lowercase();
+        assert!(!low1.contains("global radio pop hit"), "Catalog genre leaked into lyrics: {}", res1.formatted_lyrics);
+        assert!(!low1.contains("122 bpm"), "BPM metadata leaked into lyrics: {}", res1.formatted_lyrics);
+        assert!(!low1.contains("radio mix"), "Mix jargon leaked into lyrics: {}", res1.formatted_lyrics);
+
+        let res2 = compose_offline_structured_lyrics(
+            "Make an upbeat 122 BPM synthpop anthem in F# minor with dreamy female vocals, shimmering synth arpeggios, punchy bass, and clean modern radio mix",
+            "Global Radio Pop Hit",
+        );
+        let low2 = res2.formatted_lyrics.to_ascii_lowercase();
+        assert!(!low2.contains("global radio pop hit"));
+        assert!(!low2.contains("122 bpm"));
+        assert!(!low2.contains("clean modern radio mix"));
+        assert!(low2.contains("dreamy") || low2.contains("shimmering") || low2.contains("midnight starlight"));
     }
 }
